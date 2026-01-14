@@ -1,0 +1,262 @@
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.common.action_chains import ActionChains
+import time
+
+class GeminiREPL:
+    def __init__(self):
+        self.driver = None
+        self.wait = None
+        self.selected_window = None
+        
+    def find_safari_windows(self):
+        """Find all Safari windows and let user choose which one has Gemini"""
+        try:
+            self.driver = webdriver.Safari()
+            self.wait = WebDriverWait(self.driver, 10)
+            
+            windows = self.driver.window_handles
+            print(f"Found {len(windows)} Safari windows/tabs:")
+            
+            gemini_windows = []
+            for i, window in enumerate(windows):
+                self.driver.switch_to.window(window)
+                url = self.driver.current_url
+                title = self.driver.title
+                
+                is_gemini = "gemini.google.com" in url
+                status = "✅ GEMINI" if is_gemini else "  "
+                
+                print(f"  {i}: {status} {title[:50]}...")
+                print(f"      {url}")
+                
+                if is_gemini:
+                    gemini_windows.append(i)
+            
+            if gemini_windows:
+                if len(gemini_windows) == 1:
+                    choice = gemini_windows[0]
+                    print(f"\nAuto-selecting Gemini window {choice}")
+                else:
+                    while True:
+                        try:
+                            choice = int(input(f"\nMultiple Gemini tabs found. Choose window number ({', '.join(map(str, gemini_windows))}): "))
+                            if choice in gemini_windows:
+                                break
+                            else:
+                                print("Please choose a Gemini tab number.")
+                        except ValueError:
+                            print("Please enter a number.")
+            else:
+                print("\nNo Gemini tabs found.")
+                while True:
+                    try:
+                        choice = int(input(f"Choose window number (0-{len(windows)-1}) or press Ctrl+C to exit: "))
+                        if 0 <= choice < len(windows):
+                            break
+                        else:
+                            print(f"Please choose a number between 0 and {len(windows)-1}")
+                    except ValueError:
+                        print("Please enter a number.")
+            
+            # Switch to selected window
+            self.driver.switch_to.window(windows[choice])
+            self.selected_window = choice
+            print(f"\nSelected window {choice}: {self.driver.title}")
+            print(f"URL: {self.driver.current_url}")
+            
+            return True
+            
+        except Exception as e:
+            print(f"Error finding Safari windows: {e}")
+            return False
+    
+    def send_prompt_to_gemini(self, prompt_text):
+        """Send a prompt to the selected Gemini window"""
+        try:
+            # Find contenteditable input elements
+            input_elements = self.driver.find_elements(By.CSS_SELECTOR, 'div[contenteditable="true"]')
+            
+            input_element = None
+            for elem in input_elements:
+                aria_label = elem.get_attribute('aria-label')
+                if aria_label and "prompt" in aria_label.lower():
+                    input_element = elem
+                    break
+            
+            if not input_element and input_elements:
+                input_element = input_elements[0]  # Fallback to first contenteditable
+            
+            if not input_element:
+                return False, "Could not find input element"
+            
+            # Use ActionChains for reliable interaction
+            actions = ActionChains(self.driver)
+            
+            # Scroll to and click the input
+            self.driver.execute_script("arguments[0].scrollIntoView({behavior: 'smooth', block: 'center'});", input_element)
+            time.sleep(1)
+            
+            actions.move_to_element(input_element).click().perform()
+            time.sleep(0.5)
+            
+            # Clear existing content and type new prompt
+            actions.key_down(Keys.COMMAND).send_keys('a').key_up(Keys.COMMAND).perform()
+            time.sleep(0.2)
+            actions.send_keys(Keys.DELETE).perform()
+            time.sleep(0.2)
+            actions.send_keys(prompt_text).perform()
+            time.sleep(0.5)
+            
+            # Send with Enter
+            actions.send_keys(Keys.RETURN).perform()
+            
+            return True, "Prompt sent successfully"
+            
+        except Exception as e:
+            # Fallback to JavaScript injection
+            try:
+                self.driver.execute_script(f"""
+                    const inputs = document.querySelectorAll('div[contenteditable="true"]');
+                    let targetInput = null;
+                    
+                    for (let input of inputs) {{
+                        const ariaLabel = input.getAttribute('aria-label');
+                        if (ariaLabel && ariaLabel.toLowerCase().includes('prompt')) {{
+                            targetInput = input;
+                            break;
+                        }}
+                    }}
+                    
+                    if (!targetInput && inputs.length > 0) {{
+                        targetInput = inputs[0];
+                    }}
+                    
+                    if (targetInput) {{
+                        targetInput.focus();
+                        targetInput.textContent = '{prompt_text.replace("'", "\\'")}';
+                        targetInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                        
+                        setTimeout(() => {{
+                            const event = new KeyboardEvent('keydown', {{
+                                key: 'Enter',
+                                code: 'Enter',
+                                keyCode: 13,
+                                bubbles: true
+                            }});
+                            targetInput.dispatchEvent(event);
+                        }}, 100);
+                    }}
+                """)
+                return True, "Prompt sent via JavaScript fallback"
+            except Exception as js_error:
+                return False, f"Error sending prompt: {e}. JavaScript fallback also failed: {js_error}"
+    
+    def wait_for_response(self, timeout=60):
+        """Wait for and capture Gemini's response"""
+        print("Waiting for response...", end="", flush=True)
+        start_time = time.time()
+        last_content_length = 0
+        stable_count = 0
+        
+        # Wait a moment for response to start
+        time.sleep(2)
+        
+        while (time.time() - start_time) < timeout:
+            try:
+                current_content = ""
+                
+                # Try to find response in markdown container
+                try:
+                    response_element = self.driver.find_element(By.CSS_SELECTOR, 'div.markdown.markdown-main-panel')
+                    current_content = response_element.text
+                except:
+                    # Fallback: look for response content
+                    try:
+                        response_containers = self.driver.find_elements(By.CSS_SELECTOR, 'div.response-content')
+                        if response_containers:
+                            current_content = response_containers[-1].text
+                    except:
+                        # Last resort: get substantial paragraphs
+                        try:
+                            paragraphs = self.driver.find_elements(By.TAG_NAME, 'p')
+                            substantial = [p for p in paragraphs if len(p.text) > 20]
+                            if substantial:
+                                current_content = substantial[-1].text
+                        except:
+                            pass
+                
+                current_length = len(current_content)
+                
+                if current_length == last_content_length and current_length > 10:
+                    stable_count += 1
+                    if stable_count >= 3:
+                        print(" Done!")
+                        return current_content
+                else:
+                    stable_count = 0
+                    last_content_length = current_length
+                    if current_length > 0:
+                        print(".", end="", flush=True)
+                
+                time.sleep(1)
+                
+            except Exception as e:
+                print(f" Error: {e}")
+                time.sleep(1)
+        
+        print(" Timeout!")
+        return current_content if 'current_content' in locals() else "No response captured"
+    
+    def run_repl(self):
+        """Run the interactive REPL"""
+        print("=== Gemini Safari REPL ===")
+        print("This will find your open Gemini tab and let you chat with it from the command line.\n")
+        
+        if not self.find_safari_windows():
+            print("Failed to connect to Safari windows.")
+            return
+        
+        print(f"\n🚀 Connected to Safari window {self.selected_window}")
+        print("💬 You can now send prompts to Gemini!")
+        print("📝 Type your prompts below (or 'quit' to exit):\n")
+        
+        while True:
+            try:
+                prompt = input("You: ").strip()
+                
+                if prompt.lower() in ['quit', 'exit', 'q']:
+                    break
+                
+                if not prompt:
+                    continue
+                
+                print(f"📤 Sending to Gemini...")
+                success, message = self.send_prompt_to_gemini(prompt)
+                
+                if not success:
+                    print(f"❌ Error: {message}")
+                    continue
+                
+                response = self.wait_for_response()
+                
+                print(f"\n🤖 Gemini: {response}\n")
+                print("-" * 50)
+                
+            except KeyboardInterrupt:
+                print("\n\n👋 Goodbye!")
+                break
+            except Exception as e:
+                print(f"\n❌ Unexpected error: {e}")
+                print("Continuing...\n")
+        
+        print("Closing Safari connection...")
+        if self.driver:
+            self.driver.quit()
+
+if __name__ == "__main__":
+    repl = GeminiREPL()
+    repl.run_repl()

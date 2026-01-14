@@ -1,0 +1,335 @@
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.common.keys import Keys
+import time
+
+class GeminiAutomator:
+    def __init__(self):
+        # Safari WebDriver will take control of the existing Safari process
+        self.driver = webdriver.Safari()
+        self.wait = WebDriverWait(self.driver, 30)
+        print("Safari WebDriver initialized - it should control your existing Safari window")
+    
+    def check_if_on_gemini(self):
+        """Check if current tab is Gemini and switch if needed"""
+        current_url = self.driver.current_url
+        print(f"Current URL: {current_url}")
+        
+        if "gemini.google.com" in current_url:
+            print("Already on Gemini page")
+            return True
+        else:
+            print("Not on Gemini page")
+            # Let's check all tabs
+            windows = self.driver.window_handles
+            print(f"Found {len(windows)} total tabs")
+            
+            for i, window in enumerate(windows):
+                self.driver.switch_to.window(window)
+                url = self.driver.current_url
+                print(f"  Tab {i}: {url}")
+                
+                if "gemini.google.com" in url:
+                    print(f"Found Gemini in tab {i}")
+                    return True
+            
+            print("No Gemini tab found. Please navigate to gemini.google.com manually")
+            return False
+    
+    def navigate_to_existing_conversation(self, conversation_url=None):
+        """Navigate to Gemini and optionally a specific conversation"""
+        if conversation_url:
+            print(f"Navigating to specific conversation: {conversation_url}")
+            self.driver.get(conversation_url)
+        else:
+            print("Navigating to Gemini home")
+            self.driver.get("https://gemini.google.com")
+        
+        # Wait for page to load
+        time.sleep(5)
+        
+        # Check if we need to sign in
+        if "accounts.google.com" in self.driver.current_url:
+            print("Redirected to sign-in. Please sign in manually and run the script again.")
+            return False
+        
+        return True
+    
+    def debug_elements(self):
+        """Debug helper to find actual elements in the DOM"""
+        print("=== DEBUGGING DOM ELEMENTS ===")
+        
+        # Find all interactive elements
+        try:
+            contenteditable = self.driver.find_elements(By.CSS_SELECTOR, '[contenteditable]')
+            print(f"Found {len(contenteditable)} contenteditable elements")
+            for i, el in enumerate(contenteditable):
+                print(f"  {i}: {el.tag_name}, class: {el.get_attribute('class')}, aria-label: {el.get_attribute('aria-label')}")
+        except:
+            pass
+            
+        try:
+            buttons = self.driver.find_elements(By.TAG_NAME, 'button')
+            print(f"Found {len(buttons)} button elements")
+            for i, btn in enumerate(buttons):
+                text = btn.text[:20] if btn.text else "No text"
+                print(f"  {i}: '{text}', aria-label: {btn.get_attribute('aria-label')}")
+        except:
+            pass
+            
+        try:
+            textareas = self.driver.find_elements(By.TAG_NAME, 'textarea')
+            print(f"Found {len(textareas)} textarea elements")
+        except:
+            pass
+    
+    def send_prompt(self, prompt_text):
+        """Send a prompt to Gemini"""
+        try:
+            # Wait for page to be fully loaded
+            time.sleep(3)
+            
+            # Try multiple strategies to find and interact with the input
+            input_element = None
+            
+            # Strategy 1: Find the exact element
+            try:
+                input_elements = self.driver.find_elements(By.CSS_SELECTOR, 'div.ql-editor[contenteditable="true"]')
+                print(f"Found {len(input_elements)} contenteditable elements")
+                
+                for i, elem in enumerate(input_elements):
+                    aria_label = elem.get_attribute('aria-label')
+                    print(f"  Element {i}: aria-label='{aria_label}', class='{elem.get_attribute('class')}'")
+                    
+                    if aria_label and "prompt" in aria_label.lower():
+                        input_element = elem
+                        print(f"Selected element {i} with aria-label: {aria_label}")
+                        break
+                
+                # If no element found with prompt in aria-label, take the first one
+                if not input_element and input_elements:
+                    input_element = input_elements[0]
+                    print("Using first contenteditable element as fallback")
+                    
+            except Exception as e:
+                print(f"Error finding input element: {e}")
+                return False
+            
+            if not input_element:
+                print("Could not find input element")
+                return False
+            
+            # Check if element is visible and interactable
+            print(f"Element is displayed: {input_element.is_displayed()}")
+            print(f"Element is enabled: {input_element.is_enabled()}")
+            
+            # Try to interact using ActionChains (more reliable)
+            from selenium.webdriver.common.action_chains import ActionChains
+            
+            actions = ActionChains(self.driver)
+            
+            # Scroll to element and click
+            self.driver.execute_script("arguments[0].scrollIntoView({behavior: 'smooth', block: 'center'});", input_element)
+            time.sleep(2)
+            
+            # Move to element and click
+            actions.move_to_element(input_element).click().perform()
+            time.sleep(1)
+            print("Clicked input element using ActionChains")
+            
+            # Clear any existing content
+            actions.key_down(Keys.COMMAND).send_keys('a').key_up(Keys.COMMAND).perform()
+            time.sleep(0.3)
+            actions.send_keys(Keys.DELETE).perform()
+            time.sleep(0.3)
+            
+            # Type the text
+            actions.send_keys(prompt_text).perform()
+            print(f"Typed text: {prompt_text[:50]}...")
+            time.sleep(1)
+            
+            # Try to send - first look for enabled send button
+            try:
+                send_buttons = self.driver.find_elements(By.CSS_SELECTOR, 'button[aria-label*="Send" i]')
+                send_button = None
+                
+                for btn in send_buttons:
+                    if btn.get_attribute("aria-disabled") != "true":
+                        send_button = btn
+                        break
+                
+                if send_button:
+                    actions.move_to_element(send_button).click().perform()
+                    print("Clicked send button")
+                else:
+                    # Fallback to Enter key
+                    actions.send_keys(Keys.RETURN).perform()
+                    print("Sent message with Enter key")
+                    
+            except Exception as e:
+                print(f"Error with send button, trying Enter: {e}")
+                actions.send_keys(Keys.RETURN).perform()
+            
+            return True
+                
+        except Exception as e:
+            print(f"Error sending prompt: {e}")
+            # Try one last fallback - direct JavaScript injection
+            try:
+                print("Trying JavaScript fallback...")
+                self.driver.execute_script(f"""
+                    // Find the input element
+                    const inputs = document.querySelectorAll('div[contenteditable="true"]');
+                    let targetInput = null;
+                    
+                    for (let input of inputs) {{
+                        const ariaLabel = input.getAttribute('aria-label');
+                        if (ariaLabel && ariaLabel.toLowerCase().includes('prompt')) {{
+                            targetInput = input;
+                            break;
+                        }}
+                    }}
+                    
+                    if (!targetInput && inputs.length > 0) {{
+                        targetInput = inputs[0];
+                    }}
+                    
+                    if (targetInput) {{
+                        targetInput.focus();
+                        targetInput.textContent = '{prompt_text.replace("'", "\\'")}';
+                        
+                        // Trigger events
+                        targetInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                        targetInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                        
+                        // Try to send with Enter
+                        setTimeout(() => {{
+                            const event = new KeyboardEvent('keydown', {{
+                                key: 'Enter',
+                                code: 'Enter',
+                                keyCode: 13,
+                                which: 13,
+                                bubbles: true
+                            }});
+                            targetInput.dispatchEvent(event);
+                        }}, 500);
+                        
+                        console.log('Injected text via JavaScript');
+                    }}
+                """)
+                print("JavaScript injection attempted")
+                return True
+            except:
+                return False
+    
+    def wait_for_response_complete(self, timeout=120):
+        """Wait for Gemini to complete its response using DOM polling"""
+        print("Waiting for response...")
+        start_time = time.time()
+        last_content_length = 0
+        stable_count = 0
+        required_stable_checks = 3
+        check_interval = 2
+        
+        # Wait a moment for response to start appearing
+        time.sleep(3)
+        
+        while (time.time() - start_time) < timeout:
+            try:
+                current_content = ""
+                
+                # Target the specific response content area we saw in the console
+                # The markdown content is in: div.markdown.markdown-main-panel
+                try:
+                    response_element = self.driver.find_element(By.CSS_SELECTOR, 'div.markdown.markdown-main-panel')
+                    current_content = response_element.text
+                    print(f"Found response in markdown container: {len(current_content)} chars")
+                except:
+                    # Fallback: look for any paragraph in response area
+                    try:
+                        # The response container has class "response-content"
+                        response_containers = self.driver.find_elements(By.CSS_SELECTOR, 'div.response-content')
+                        if response_containers:
+                            current_content = response_containers[-1].text
+                            print(f"Found response in response-content: {len(current_content)} chars")
+                    except:
+                        # Last resort: get the last substantial paragraph
+                        try:
+                            paragraphs = self.driver.find_elements(By.TAG_NAME, 'p')
+                            substantial_paragraphs = [p for p in paragraphs if len(p.text) > 20]
+                            if substantial_paragraphs:
+                                current_content = substantial_paragraphs[-1].text
+                                print(f"Found response in last paragraph: {len(current_content)} chars")
+                        except:
+                            pass
+                
+                current_length = len(current_content)
+                
+                # Check if content length has stopped growing
+                if current_length == last_content_length and current_length > 10:
+                    stable_count += 1
+                    print(f"Content stable ({current_length} chars) for {stable_count}/{required_stable_checks} checks")
+                else:
+                    if current_length != last_content_length:
+                        print(f"Content length changed: {last_content_length} → {current_length}")
+                    stable_count = 0
+                    last_content_length = current_length
+                
+                # Content is considered complete when length stops changing
+                if stable_count >= required_stable_checks:
+                    print("Response appears complete!")
+                    return current_content
+                
+                time.sleep(check_interval)
+                
+            except Exception as e:
+                print(f"Error during response check: {e}")
+                time.sleep(check_interval)
+        
+        print("Timeout waiting for response")
+        return current_content if 'current_content' in locals() else ""
+    
+    def get_conversation_with_prompt(self, prompt, conversation_url=None):
+        """Complete flow: navigate to Gemini, send prompt and get response"""
+        if not self.navigate_to_existing_conversation(conversation_url):
+            return "Failed to navigate to Gemini"
+        
+        if self.send_prompt(prompt):
+            response = self.wait_for_response_complete()
+            return response
+        else:
+            return "Failed to send prompt"
+    
+    def close(self):
+        """Clean up"""
+        self.driver.quit()
+
+# Example usage
+if __name__ == "__main__":
+    print("=== Gemini Safari Automation ===")
+    print("This will open Safari and navigate to your specific Gemini conversation.")
+    print("This preserves your conversation context.\n")
+    
+    # Create automator instance
+    gemini = GeminiAutomator()
+    
+    try:
+        # Use your specific conversation URL
+        conversation_url = "https://gemini.google.com/app/7e8bc2a87d81e508"
+        
+        # Send a prompt and get response
+        prompt = "What is 2+2?"
+        response = gemini.get_conversation_with_prompt(prompt, conversation_url)
+        
+        print("=== RESPONSE ===")
+        print(response)
+        print("================")
+        
+    finally:
+        print("\nAutomation complete.")
+        
+        # Keep Safari open to see the result and continue the conversation if needed
+        print("Safari window left open - you can continue the conversation manually.")
+        # gemini.close()  # Uncomment this line if you want to close Safari automatically

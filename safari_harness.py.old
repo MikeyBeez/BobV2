@@ -1,0 +1,103 @@
+import tkinter as tk
+from tkinter import scrolledtext
+import pyautogui
+import time
+import threading
+import subprocess
+import sys
+
+if sys.platform != "darwin":
+    print("ERROR: This script is designed for macOS and relies on AppleScript.")
+    sys.exit(1)
+
+class SafariHarness:
+    def __init__(self, root):
+        self.root = root
+        root.title("Safari Control Harness (v2)")
+        root.geometry("600x700")
+
+        self.chat_display = scrolledtext.Text(root, state='disabled', wrap=tk.WORD, font=("Arial", 12))
+        self.chat_display.pack(padx=10, pady=10, expand=True, fill='both')
+
+        input_frame = tk.Frame(root)
+        input_frame.pack(padx=10, pady=(0, 10), fill='x')
+
+        prompt_label = tk.Label(input_frame, text="Your Prompt:")
+        prompt_label.pack(side='left')
+        self.prompt_entry = tk.Entry(input_frame, font=("Arial", 12), width=50)
+        self.prompt_entry.pack(side='left', expand=True, fill='x', padx=(5, 0))
+        self.prompt_entry.bind("<Return>", self.handle_send_prompt)
+        self.prompt_entry.focus_set()
+
+    def _add_to_chat(self, speaker, text):
+        self.chat_display.config(state='normal')
+        self.chat_display.insert(tk.END, f"{speaker}:\n", ("bold", f"{speaker.lower()}_tag"))
+        self.chat_display.insert(tk.END, f"{text}\n\n")
+        self.chat_display.config(state='disabled')
+        self.chat_display.see(tk.END)
+
+    def handle_send_prompt(self, event):
+        prompt = self.prompt_entry.get()
+        if not prompt:
+            return
+        self._add_to_chat("You", prompt)
+        self.prompt_entry.delete(0, tk.END)
+        threading.Thread(target=self.send_prompt_to_safari, args=(prompt,), daemon=True).start()
+
+    def send_prompt_to_safari(self, prompt):
+        try:
+            print("[DEBUG] Thread started. Attempting to activate Safari...")
+            
+            # A more forceful AppleScript to find a Gemini tab and bring it to the front.
+            applescript = """
+            tell application "Safari"
+                activate
+                set gemini_tab_found to false
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if URL of t contains "gemini.google.com" then
+                            set index of w to 1
+                            set current tab of w to t
+                            set gemini_tab_found to true
+                            exit repeat
+                        end if
+                    end repeat
+                    if gemini_tab_found then exit repeat
+                end repeat
+            end tell
+            """
+            subprocess.run(["osascript", "-e", applescript], check=True)
+            print("[DEBUG] AppleScript executed. Pausing for focus...")
+            time.sleep(1.0) # Increased pause to be safer
+
+            # --- Attempt to click in the prompt area ---
+            # NOTE: This coordinate is a GUESS. You may need to find the correct one.
+            # To find coordinates: Open a screenshot on your Mac, move your mouse
+            # over the Gemini input box, and the X,Y values are usually shown.
+            screen_width, screen_height = pyautogui.size()
+            click_x, click_y = (screen_width // 2, screen_height - 150)
+            print(f"[DEBUG] Clicking at coordinates: ({click_x}, {click_y}) to focus prompt box.")
+            pyautogui.click(click_x, click_y)
+            time.sleep(0.2)
+
+            print("[DEBUG] Typing prompt...")
+            pyautogui.write(prompt, interval=0.01)
+            pyautogui.press('enter')
+            print("[DEBUG] Prompt sent.")
+            
+            self.root.after(500, self.root.lift)
+            self.root.after(500, self.prompt_entry.focus_set)
+
+        except Exception as e:
+            error_message = f"An unexpected error occurred: {e}"
+            print(f"[ERROR] {error_message}")
+            # Use root.after to safely update GUI from a thread
+            self.root.after(0, self._add_to_chat, "System", error_message)
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    app = SafariHarness(root)
+    app.chat_display.tag_configure("bold", font=("Arial", 12, "bold"))
+    app.chat_display.tag_configure("you_tag", foreground="blue")
+    app.chat_display.tag_configure("system_tag", foreground="red")
+    root.mainloop()
